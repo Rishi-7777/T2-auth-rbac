@@ -1,0 +1,352 @@
+162	  }
+163	
+164	  if (typeof value.seconds === 'number') {
+165	    return new Date(value.seconds * 1000).toLocaleDateString();
+166	  }
+167	
+168	  return 'Not specified';
+169	};
+170	
+325	              updatedAt: serverTimestamp(),
+326	            },
+327	            { merge: true }
+328	          );
+329	        } else if (item.type === 'MARK_ATTENDANCE') {
+330	          await setDoc(doc(db, 'attendance', `${item.userId}_${item.date}`), {
+331	            userId: item.userId,
+332	            date: item.date,
+333	            status: 'Present',
+334	            createdAt: serverTimestamp(),
+335	          });
+336	        }
+337	      } catch (err) {
+338	        console.log('Sync retry later:', err);
+339	        remaining.push(item);
+340	      }
+341	    }
+342	
+343	    await saveCache(CACHE_KEYS.SYNC_QUEUE, remaining);
+344	    setPendingSyncCount(remaining.length);
+345	
+346	    if (queue.length > remaining.length) {
+347	      scheduleLocalNotification(
+348	        'Sync Complete',
+349	        `Synced ${queue.length - remaining.length} offline change(s) to the cloud.`
+350	      );
+351	    }
+352	  };
+353	
+354	  // Monitor network state and auto-sync when back online
+355	  useEffect(() => {
+356	    loadCache(CACHE_KEYS.SYNC_QUEUE, []).then(q => setPendingSyncCount(q.length));
+357	
+358	    const unsubscribe = NetInfo.addEventListener(state => {
+359	      const online = Boolean(state.isConnected && state.isInternetReachable !== false);
+360	      setIsOnline(online);
+361	      if (online) {
+362	        flushSyncQueue();
+363	      }
+364	    });
+365	
+366	    return unsubscribe;
+367	  }, []);
+368	
+369	  // ========================================
+370	  // AUTH STATE LISTENER
+371	  // ========================================
+372	
+373	  useEffect(() => {
+374	    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+375	      if (user) {
+376	               try {
+377	          const profileRef = doc(db, 'students', user.uid);
+378	          let profile;
+379	
+380	          try {
+381	            const snap = await getDoc(profileRef);
+382	            if (snap.exists()) {
+383	              profile = snap.data();
+384	            } else {
+385	              const fallbackName =
+386	                user.displayName || user.email?.split('@')[0] || 'Student';
+387	              profile = {
+388	                uid: user.uid,
+389	                name: fallbackName,
+390	                email: user.email,
+391	                role: 'student',
+392	              };
+393	              await setDoc(profileRef, {
+394	                ...profile,
+395	                createdAt: serverTimestamp(),
+396	              });
+397	            }
+398	            await saveCache(CACHE_KEYS.PROFILE, profile);
+399	          } catch (networkError) {
+557	      error => console.log('Attendance listener:', error)
+558	    );
+559	
+560	    return unsubscribe;
+561	  }, [screen, studentProfile?.uid, studentProfile?.role]);
+562	
+563	    useEffect(() => {
+564	    if (screen !== 'dashboard') return;
+565	    loadCache(CACHE_KEYS.TASKS, []).then(data => { if (data.length) setTasks(data); });
+566	    loadCache(CACHE_KEYS.LEARNING, {}).then(data => { if (Object.keys(data).length) setCompletedLessons(data); });
+567	    loadCache(CACHE_KEYS.ATTENDANCE, []).then(data => { if (data.length) setAttendance(data); });
+568	  }, [screen]);
+569	
+570	  // ========================================
+571	  // ADMIN INTERN LISTENER
+572	  // ========================================
+573	
+574	  useEffect(() => {
+575	    if (
+576	      screen !== 'dashboard' ||
+577	      studentProfile?.role !== 'admin'
+578	    ) {
+579	      return;
+580	    }
+581	
+582	    const unsubscribe = onSnapshot(
+583	      collection(db, 'students'),
+584	
+585	      snapshot => {
+586	        const list = snapshot.docs.map(item => ({
+587	          id: item.id,
+588	          ...item.data(),
+589	        }));
+590	
+591	        list.sort((a, b) =>
+592	          getDateSortValue(b.createdAt) -
+593	          getDateSortValue(a.createdAt)
+594	        );
+595	
+596	        setAllInterns(list);
+597	      },
+598	
+599	      error => {
+600	        console.log('Admin intern listener:', error);
+601	        Alert.alert('Admin Error', error.message);
+602	      }
+603	    );
+604	
+605	    return unsubscribe;
+606	  }, [screen, studentProfile?.role]);
+607	
+608	  // ========================================
+609	  // ADMIN TASK LISTENER
+610	  // ========================================
+611	
+612	  useEffect(() => {
+613	    if (
+614	      screen !== 'dashboard' ||
+615	      studentProfile?.role !== 'admin'
+616	    ) {
+617	      return;
+618	    }
+619	
+620	    const unsubscribe = onSnapshot(
+621	      collection(db, 'tasks'),
+622	
+623	      snapshot => {
+624	        const list = snapshot.docs.map(item => ({
+625	          id: item.id,
+626	          ...item.data(),
+627	        }));
+628	
+629	        list.sort((a, b) =>
+630	          getDateSortValue(b.createdAt) -
+631	          getDateSortValue(a.createdAt)
+632	        );
+633	
+634	        setAllTasks(list);
+635	      },
+636	
+637	      error => {
+638	        console.log('Admin task listener:', error);
+639	        Alert.alert('Admin Error', error.message);
+640	      }
+641	    );
+642	
+643	    return unsubscribe;
+644	  }, [screen, studentProfile?.role]);
+645	
+646	
+647	
+1027	            } catch (error) {
+1028	              Alert.alert('Delete Error', error.message);
+1029	            }
+1030	          },
+1031	        },
+1032	      ]
+1033	    );
+1034	  };
+1035	
+1036	  // ========================================
+1037	  // LEARNING PROGRESS
+1038	  // ========================================
+1039	
+1040	
+1041	const toggleLesson = async (courseId, lessonIndex) => {
+1042	  const user = auth.currentUser;
+1043	  if (!user) return;
+1044	
+1045	  const key = `${courseId}_${lessonIndex}`;
+1046	
+1047	  const updated = {
+1048	    ...completedLessons,
+1049	    [key]: !completedLessons[key],
+1050	  };
+1051	
+1052	  setCompletedLessons(updated);
+1053	  await saveCache(CACHE_KEYS.LEARNING, updated);
+1054	
+1055	  if (!isOnline) {
+1056	    await enqueueSyncAction({
+1057	      type: 'TOGGLE_LESSON',
+1058	      userId: user.uid,
+1059	      completedLessons: updated,
+1060	    });
+1061	
+1062	    scheduleLocalNotification(
+1063	      'Saved Offline',
+1064	      'Learning progress will sync when internet returns.'
+1065	    );
+1066	    return;
+1067	  }
+1068	
+1069	  try {
+1070	    await setDoc(doc(db, 'learningProgress', user.uid), {
+1071	      userId: user.uid,
+1072	      completedLessons: updated,
+1073	      updatedAt: serverTimestamp(),
+1074	    }, { merge: true });
+1075	  } catch (error) {
+1076	    await enqueueSyncAction({
+1077	      type: 'TOGGLE_LESSON',
+1078	      userId: user.uid,
+1079	      completedLessons: updated,
+1080	    });
+1081	  }
+1082	};
+1083	
+1084	
+1085	  // ========================================
+1086	  // ATTENDANCE
+1087	  // ========================================
+1088	
+1089	 
+1090	const markAttendance = async () => {
+1091	  const user = auth.currentUser;
+1092	  if (!user) return;
+1093	
+1094	  const today = todayString();
+1095	
+1096	  if (attendance.some(item => dateToInputValue(item.date) === today)) {
+1097	    Alert.alert('Already Marked', 'Attendance already recorded today.');
+1098	    return;
+1099	  }
+1100	
+1101	  const record = {
+1102	    id: `${user.uid}_${today}`,
+1103	    userId: user.uid,
+1104	    date: today,
+1105	    status: 'Present',
+1106	  };
+1107	
+1108	  const updated = [record, ...attendance];
+1109	
+1110	  setAttendance(updated);
+1111	  await saveCache(CACHE_KEYS.ATTENDANCE, updated);
+1112	
+1113	  if (!isOnline) {
+1114	    await enqueueSyncAction({
+1115	      type: 'MARK_ATTENDANCE',
+1116	      userId: user.uid,
+1117	      date: today,
+1118	    });
+1119	
+1120	    scheduleLocalNotification(
+1121	      'Attendance Saved',
+1122	      'Attendance will sync when internet returns.'
+1123	    );
+1124	    return;
+1125	  }
+1126	
+1127	  try {
+1128	    await setDoc(doc(db, 'attendance', `${user.uid}_${today}`), {
+1129	      userId: user.uid,
+1130	      date: today,
+1131	      status: 'Present',
+1132	      createdAt: serverTimestamp(),
+1133	    });
+1134	  } catch (error) {
+1135	    await enqueueSyncAction({
+1136	      type: 'MARK_ATTENDANCE',
+1137	      userId: user.uid,
+1138	      date: today,
+1139	    });
+1140	  }
+1141	};
+1142	
+1143	
+1144	  // ========================================
+1145	  // LOGOUT
+1146	  // ========================================
+1147	
+1148	  const logout = async () => {
+1149	    try {
+1150	      resetTaskForm();
+1151	
+1152	      setSelectedCourse(null);
+1153	      setTab('Home');
+1154	      setAdminTab('Overview');
+1155	
+1156	      await signOut(auth);
+1157	
+1158	    } catch (error) {
+1159	      Alert.alert('Logout Error', error.message);
+1160	    }
+1161	  };
+1162	
+1163	  // ========================================
+1164	  // STUDENT CALCULATIONS
+1165	  // ========================================
+1166	
+1167	  const completedTasks = tasks.filter(
+1168	    task => task.completed
+1169	  ).length;
+1170	
+1171	  const pendingTasks = tasks.length - completedTasks;
+1172	
+1345	      <View
+1346	        style={[
+1347	          styles.statusBadge,
+1348	          task.completed
+1349	            ? styles.completedBadge
+1350	            : styles.pendingBadge,
+1351	        ]}
+1352	      >
+1353	        <Text
+1354	          style={[
+1355	            styles.statusBadgeText,
+1356	            task.completed
+1357	              ? styles.completedBadgeText
+1358	              : styles.pendingBadgeText,
+1359	          ]}
+1360	        >
+1361	          {task.completed ? 'DONE' : 'PENDING'}
+1362	        </Text>
+1363	      </View>
+1364	    </View>
+1365	  );
+1366	
+1367	  // ========================================
+1368	  // ADMIN TASK CARD
+1369	  // ========================================
+1370	
+1371	  const AdminTaskCard = ({ task }) => (
+1372	    <View style={styles.adminTaskCard}>
+1373	      <View style={{ flex: 1 }}>
+1374	        <Text style={styles.taskName}>{task.title}</Text>
+1375	
